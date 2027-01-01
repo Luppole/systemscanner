@@ -1,171 +1,199 @@
 #!/usr/bin/env python3
-import psutil
+"""Shows what fills a folder or a disk. Run: python disk_scanner.py <path>"""
 import argparse
+import json
 import os
-from datetime import datetime
-from pathlib import Path
-from rich.console import Console
-from rich.table import Table
-from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
-from rich.panel import Panel
-from rich import box
-import humanize
+import shutil
+import sys
 import time
 
-class DiskScanner:
-    def __init__(self):
-        self.console = Console()
-        
-    def get_size(self, bytes):
-        """Convert bytes to human readable format"""
-        return humanize.naturalsize(bytes, binary=True)
-    
-    def get_directory_size(self, path, progress, task_id):
-        """Calculate total size of a directory"""
-        total_size = 0
+import psutil
+from rich import box
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+from rich.tree import Tree
+
+from scanner import scan, size_text
+
+
+def find_partition(path):
+    """The disk that holds `path`: the longest mount point that contains it."""
+    path = os.path.realpath(path)
+    best = None
+    for part in psutil.disk_partitions(all=True):
         try:
-            for dirpath, dirnames, filenames in os.walk(path):
-                for f in filenames:
-                    fp = os.path.join(dirpath, f)
-                    if not os.path.islink(fp):
-                        try:
-                            total_size += os.path.getsize(fp)
-                            progress.update(task_id, advance=1)
-                        except (PermissionError, FileNotFoundError):
-                            continue
-        except PermissionError:
-            pass
-        return total_size
+            inside = os.path.commonpath([path, part.mountpoint]) == os.path.normpath(
+                part.mountpoint)
+        except ValueError:  # another drive on Windows
+            continue
+        if inside and (best is None or len(part.mountpoint) > len(best.mountpoint)):
+            best = part
+    return best
 
-    def scan_directory(self, path, max_depth=2, current_depth=0, progress=None, task_id=None):
-        """Scan directory and its subdirectories"""
-        if current_depth > max_depth:
-            return []
 
-        results = []
-        try:
-            with os.scandir(path) as entries:
-                entries = list(entries)  # Convert to list to get total count
-                if progress and task_id:
-                    progress.update(task_id, total=len(entries))
-                
-                for entry in entries:
-                    if entry.is_dir() and not entry.name.startswith('.'):
-                        try:
-                            dir_path = os.path.join(path, entry.name)
-                            size = self.get_directory_size(dir_path, progress, task_id)
-                            results.append({
-                                'name': entry.name,
-                                'path': dir_path,
-                                'size': size,
-                                'type': 'directory'
-                            })
-                        except PermissionError:
-                            continue
-                    if progress and task_id:
-                        progress.update(task_id, advance=1)
-        except PermissionError:
-            pass
-        return results
+def bar(part, width, color=None):
+    filled = round(part * width)
+    if part > 0 and filled == 0:
+        filled = 1
+    color = color or ("red" if part > 0.85 else "yellow" if part > 0.6 else "green")
+    return f"[{color}]{'█' * filled}[/][bright_black]{'░' * (width - filled)}[/]"
 
-    def create_storage_table(self, data, title):
-        """Create a rich table for displaying storage information"""
-        table = Table(title=title, box=box.ROUNDED)
-        table.add_column("Name", style="cyan")
-        table.add_column("Size", justify="right", style="green")
-        table.add_column("Path", style="yellow")
-        
-        for item in data:
-            table.add_row(
-                item['name'],
-                self.get_size(item['size']),
-                item['path']
-            )
-        return table
 
-    def scan_disk(self, path):
-        """Scan disk usage for the given path"""
-        try:
-            with Progress(
-                SpinnerColumn(),
-                TextColumn("[progress.description]{task.description}"),
-                BarColumn(),
-                TaskProgressColumn(),
-                console=self.console
-            ) as progress:
-                # Get disk usage statistics
-                disk_task = progress.add_task("Getting disk usage...", total=1)
-                usage = psutil.disk_usage(path)
-                progress.update(disk_task, advance=1)
-                
-                # Get disk partition information
-                partition_task = progress.add_task("Getting partition information...", total=1)
-                partition = psutil.disk_partitions()
-                target_partition = None
-                for part in partition:
-                    if path.startswith(part.mountpoint):
-                        target_partition = part
-                        break
-                progress.update(partition_task, advance=1)
+def table(title, *columns):
+    made = Table(title=title, box=box.SIMPLE_HEAD, title_justify="left", title_style="bold",
+                 header_style="bright_black")
+    for name in columns:
+        made.add_column(name, justify="right" if name in ("Size", "Files", "Share", "Wasted")
+                        else "left", overflow="fold", no_wrap=name in ("Size", "Share"))
+    return made
 
-                # Get directory information
-                dir_task = progress.add_task("Scanning directories...", total=None)
-                directories = self.scan_directory(path, progress=progress, task_id=dir_task)
-                directories.sort(key=lambda x: x['size'], reverse=True)
 
-                # Display information
-                self.console.print("\n")
-                self.console.print(Panel.fit(
-                    f"[bold blue]Disk Usage Information[/bold blue]\n"
-                    f"Scan Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-                    f"Path: {path}",
-                    title="System Information",
-                    border_style="blue"
-                ))
+def show_disk(console, path):
+    usage = shutil.disk_usage(path)
+    part = find_partition(path)
+    share = usage.used / usage.total if usage.total else 0
+    where = f"{part.device} ({part.fstype}) on {part.mountpoint}" if part else "Disk"
+    console.print(f"\n[bold]{escape(where)}[/]")
+    console.print(f"{bar(share, 40)}  {share:.0%} used, {size_text(usage.free)} free "
+                  f"of {size_text(usage.total)}\n")
 
-                if target_partition:
-                    self.console.print(Panel.fit(
-                        f"Device: {target_partition.device}\n"
-                        f"Mount Point: {target_partition.mountpoint}\n"
-                        f"File System Type: {target_partition.fstype}",
-                        title="Partition Information",
-                        border_style="green"
-                    ))
 
-                # Create storage usage table
-                storage_table = Table(box=box.ROUNDED)
-                storage_table.add_column("Metric", style="cyan")
-                storage_table.add_column("Value", justify="right", style="green")
-                
-                storage_table.add_row("Total Space", self.get_size(usage.total))
-                storage_table.add_row("Used Space", self.get_size(usage.used))
-                storage_table.add_row("Free Space", self.get_size(usage.free))
-                storage_table.add_row("Usage Percentage", f"{usage.percent}%")
-                
-                self.console.print(Panel(storage_table, title="Storage Information", border_style="yellow"))
+def folder_tree(root, depth, top):
+    def label(folder, total):
+        part = folder.size / total if total else 0
+        return (f"{bar(part, 12, "cyan")} {size_text(folder.size):>9}  {part:>4.0%}  "
+                f"[cyan]{escape(folder.name)}[/]")
 
-                # Display directory information
-                if directories:
-                    dir_table = self.create_storage_table(directories, "Directory Storage Usage")
-                    self.console.print(Panel(dir_table, title="Directory Information", border_style="magenta"))
+    tree = Tree(f"[bold]{escape(root.path)}[/]  {size_text(root.size)} in {root.files:,} files")
 
-        except Exception as e:
-            self.console.print(f"[bold red]Error scanning disk: {str(e)}[/bold red]")
+    def add(branch, folder, level):
+        for child in folder.folders[:top]:
+            node = branch.add(label(child, root.size))
+            if level < depth:
+                add(node, child, level + 1)
+        rest = folder.folders[top:]
+        if rest:
+            branch.add(f"[bright_black]{len(rest)} smaller folders, "
+                       f"{size_text(sum(f.size for f in rest))}[/]")
 
-def main():
-    parser = argparse.ArgumentParser(description='Disk Scanner - Get storage information for a given path')
-    parser.add_argument('path', help='Path to scan (e.g., C:\\ or /home/user)')
-    parser.add_argument('--depth', type=int, default=1, help='Maximum directory depth to scan (default: 1)')
-    
-    args = parser.parse_args()
-    
-    # Validate path exists
-    if not os.path.exists(args.path):
-        print(f"Error: Path '{args.path}' does not exist")
-        return
-    
-    scanner = DiskScanner()
-    scanner.scan_disk(args.path)
+    add(tree, root, 1)
+    return tree
+
+
+def show(console, result, args):
+    root = result.root
+    show_disk(console, root.path)
+    console.print(folder_tree(root, args.depth, args.top))
+    console.print()
+
+    def short(path):
+        return escape(os.path.relpath(path, root.path))
+
+    files = table("Largest files", "Size", "File")
+    for file in result.largest:
+        files.add_row(size_text(file.size), short(file.path))
+    console.print(files)
+
+    types = table("By file type", "Type", "Size", "Share", "Files")
+    for name, (size, count) in list(result.types.items())[:args.top]:
+        types.add_row(escape(name), size_text(size),
+                      f"{size / root.size:.0%}" if root.size else "0%", f"{count:,}")
+    console.print(types)
+
+    if args.duplicates:
+        groups = result.duplicates()
+        wasted = sum(g[0].size * (len(g) - 1) for g in groups)
+        same = table(f"Identical files, {size_text(wasted)} wasted", "Wasted", "Files")
+        same.columns[1].justify = "left"
+        for group in groups[:args.top]:
+            same.add_row(size_text(group[0].size * (len(group) - 1)),
+                         "\n".join(short(f.path) for f in group))
+        console.print(same if groups else "No identical files.\n")
+
+    if args.older_than is not None:
+        old = result.older_than(args.older_than)
+        total = size_text(sum(f.size for f in old))
+        rows = table(f"Not changed for {args.older_than} days: {len(old):,} files, {total}",
+                     "Size", "Changed", "File")
+        for file in old[:args.top]:
+            rows.add_row(size_text(file.size),
+                         time.strftime("%Y-%m-%d", time.localtime(file.modified)),
+                         short(file.path))
+        console.print(rows if old else f"Every file changed in the last {args.older_than} days.\n")
+
+    if result.unreadable:
+        console.print(f"[yellow]{len(result.unreadable)} items could not be read, so the "
+                      "real size is larger.[/]")
+    console.print(f"[bright_black]Scanned in {result.seconds:.1f} seconds.[/]")
+
+
+def as_json(result, args):
+    def folder(f, level):
+        data = {"path": f.path, "size": f.size, "files": f.files}
+        if level < args.depth:
+            data["folders"] = [folder(c, level + 1) for c in f.folders]
+        return data
+
+    def files(items):
+        return [{"path": f.path, "size": f.size, "modified": f.modified} for f in items]
+
+    usage = shutil.disk_usage(result.root.path)
+    data = {
+        "disk": {"total": usage.total, "used": usage.used, "free": usage.free},
+        "folder": folder(result.root, 0),
+        "largest": files(result.largest),
+        "types": {k: {"size": v[0], "files": v[1]} for k, v in result.types.items()},
+        "unreadable": result.unreadable,
+    }
+    if args.duplicates:
+        data["duplicates"] = [
+            {"size": g[0].size, "paths": [f.path for f in g]} for g in result.duplicates()]
+    if args.older_than is not None:
+        data["old"] = files(result.older_than(args.older_than))
+    return data
+
+
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Show what fills a folder or a disk.")
+    parser.add_argument("path", nargs="?", default=".", help="folder to scan (default: this one)")
+    parser.add_argument("--depth", type=positive, default=1,
+                        help="how many levels of folders to show (default 1)")
+    parser.add_argument("--top", type=positive, default=10,
+                        help="how many rows to show in each list (default 10)")
+    parser.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
+                        help="skip names like this, such as node_modules or *.iso (repeatable)")
+    parser.add_argument("--duplicates", action="store_true", help="find files with equal content")
+    parser.add_argument("--older-than", type=positive, metavar="DAYS",
+                        help="list files that have not changed for this many days")
+    parser.add_argument("--json", action="store_true", help="print JSON for other programs")
+    args = parser.parse_args(argv)
+
+    console = Console(highlight=False)
+    errors = Console(stderr=True, highlight=False)
+    if not os.path.isdir(args.path):
+        errors.print(f"[red]{escape(args.path)} is not a folder.[/]")
+        return 1
+    try:
+        with errors.status("Scanning...") as status:
+            result = scan(args.path, args.top, args.exclude,
+                          lambda n: status.update(f"Scanning... {n:,} files"))
+    except KeyboardInterrupt:
+        errors.print("Stopped.")
+        return 130
+    if args.json:
+        print(json.dumps(as_json(result, args), indent=2))
+    else:
+        show(console, result, args)
+    return 0
+
 
 if __name__ == "__main__":
-    main() 
+    sys.exit(main())
