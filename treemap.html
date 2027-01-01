@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} - Disk Scanner</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f4f4f2; --surface: #fff; --ink: #191919; --muted: #666; --line: #d9d9d6;
+    --media: #338ced; --work: #f47230; --packed: #00b894; --other: #b9b9b5;
+    --age0: #84b9f3; --age1: #338ced; --age2: #2370cd; --age3: #1757ac;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #111; --surface: #191919; --ink: #efefef; --muted: #9c9c9c; --line: #383838;
+      --work: #e76624; --packed: #00a888; --other: #8c8c88;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { display: grid; grid-template: auto 1fr / minmax(0, 1fr) 340px; gap: 12px; height: 100vh;
+    height: 100dvh; margin: 0; padding: 12px 16px 16px; background: var(--page); color: var(--ink); }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+
+  header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+  nav { flex: 1 1 300px; min-width: 0; font-size: 16px; overflow-wrap: anywhere; }
+  nav button { padding: 4px 2px; border: 0; background: none; text-align: left; cursor: pointer; }
+  nav button:hover { text-decoration: underline; }
+  nav button:last-child { font-weight: 600; }
+  nav i { color: var(--muted); font-style: normal; }
+  header label { color: var(--muted); }
+  input, select { height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--surface); color: var(--ink); }
+  input { width: 170px; }
+
+  #map { position: relative; min-height: 0; overflow: hidden; background: var(--surface); }
+  .tile { position: absolute; display: block; padding: 2px 5px; border-radius: 2px;
+    overflow: hidden; background: var(--other); color: #191919; font-size: 12px; line-height: 16px;
+    text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+  .tile.open { background: var(--line); color: var(--ink); }
+  .tile.rest { background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); cursor: default; }
+  .tile.age2, .tile.age3 { color: #fff; }
+  .tile.far { opacity: .2; }
+  .tile.near, .tile:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+  .media { background: var(--media); } .work { background: var(--work); }
+  .packed { background: var(--packed); } .other { background: var(--other); }
+  .age0 { background: var(--age0); } .age1 { background: var(--age1); }
+  .age2 { background: var(--age2); } .age3 { background: var(--age3); }
+
+  aside { display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
+  #key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 10px 12px; list-style: none;
+    border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  #key i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }
+  #about { margin: 0; padding: 10px 12px 4px; }
+  #list { flex: 1; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 400; font-size: 13px; }
+  th, td { padding: 4px 12px; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { width: 100%; max-width: 0; text-align: left; }
+  td button { width: 100%; padding: 0; border: 0; background: none; overflow: hidden; text-align: left;
+    text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  td button.folder { font-weight: 600; }
+  tr.near { background: var(--page); }
+
+  #tip { position: fixed; z-index: 2; max-width: min(380px, calc(100vw - 16px)); padding: 8px 10px; border-radius: 4px;
+    background: var(--ink); color: var(--surface); font-size: 13px; overflow-wrap: anywhere; pointer-events: none; }
+  #tip b { display: block; }
+
+  @media (max-width: 800px) {
+    body { grid-template: auto 55vh auto / minmax(0, 1fr); height: auto; padding: 10px; }
+    aside { max-height: none; }
+  }
+</style>
+
+<header>
+  <nav id="trail" aria-label="Open folder"></nav>
+  <label>Find <input id="find" type="search" placeholder=".mp4, node_modules"></label>
+  <label>Color <select id="color"><option value="kind">By type</option><option value="age">By age</option></select></label>
+</header>
+<main id="map" aria-label="Map of the folder"></main>
+<aside>
+  <ul id="key"></ul>
+  <p id="about" role="status"></p>
+  <div id="list"></div>
+</aside>
+<div id="tip" hidden></div>
+
+<script>
+const DATA = {{data}};
+const KINDS = {
+  media: ['Pictures, video, music', 'jpg jpeg png gif webp heic svg bmp tif tiff raw cr2 nef psd mp4 mkv mov avi webm wmv m4v mp3 wav flac m4a ogg aac opus'],
+  work: ['Documents, code, data', 'pdf doc docx xls xlsx ppt pptx odt txt md csv json xml yaml yml html css js jsx ts tsx py java cs cpp c h hpp rs go rb php sh sql db sqlite sqlite3 parquet ipynb map log epub'],
+  packed: ['Programs, archives', 'zip 7z rar gz tgz xz bz2 zst tar iso img dmg pkg deb rpm exe msi dll so dylib a lib jar war apk aab whl pack bin o node wasm vhdx vmdk qcow2'],
+  other: ['Everything else', ''],
+};
+const AGES = [[30, 'Changed in the last 30 days'], [365, 'In the last year'], [1095, 'In the last 3 years'], [Infinity, 'Older']];
+const KIND_OF = new Map(Object.entries(KINDS).flatMap(([kind, [, list]]) => list.split(' ').map((e) => [e, kind])));
+const $ = (id) => document.getElementById(id);
+
+// --- The tree: every node knows its parent, and what most of it is made of.
+function read(raw, parent, number) {
+  const node = { name: raw[0], size: raw[1], parent, number };
+  if (node.name === null) return Object.assign(node, { files: raw[2], count: raw[3], rest: true });
+  node.lower = node.name.toLowerCase();
+  if (raw.length === 3) {
+    const dot = node.lower.lastIndexOf('.');
+    return Object.assign(node, { files: 1, day: raw[2], kind: KIND_OF.get(dot > 0 ? node.lower.slice(dot + 1) : '') ?? 'other' });
+  }
+  node.files = raw[2];
+  node.items = raw[3].map((item, i) => read(item, node, i));
+  node.sums = {};
+  for (const item of node.items) {
+    for (const [name, size] of item.sums ? Object.entries(item.sums) : item.rest ? [] : [[item.kind, item.size], [`age${age(item)}`, item.size]])
+      node.sums[name] = (node.sums[name] ?? 0) + size;
+  }
+  return node;
+}
+const age = (file) => AGES.findIndex(([days]) => DATA.today - file.day <= days);
+const most = (node, names) => names.reduce((a, b) => ((node.sums[b] ?? 0) > (node.sums[a] ?? 0) ? b : a));
+const ROOT = read(DATA.root, null, 0);
+
+function colorOf(node) {
+  if (node.rest) return 'rest';
+  if ($('color').value === 'kind') return node.items ? most(node, Object.keys(KINDS).reverse()) : node.kind;
+  return node.items ? most(node, ['age0', 'age1', 'age2', 'age3']) : `age${age(node)}`;
+}
+const pathOf = (node) => {
+  if (!node.parent) return node.name;
+  const up = pathOf(node.parent);
+  return up + (up.endsWith(DATA.separator) ? '' : DATA.separator) + node.name;
+};
+const nameOf = (node) => node.rest ? `${node.count.toLocaleString()} smaller ${node.count === 1 ? 'item' : 'items'}` : node.name;
+function sizeText(size) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let at = 0;
+  while (size >= 1024 && at < 4) { size /= 1024; at++; }
+  return `${at ? size.toFixed(1) : size} ${units[at]}`;
+}
+function share(part, whole) {
+  const percent = whole ? (part / whole) * 100 : 0;
+  return percent > 0 && percent < 1 ? '<1%' : `${Math.round(percent)}%`;
+}
+
+// --- Squarified layout (Bruls, Huizing and van Wijk): rows that keep the tiles close to square.
+function squares(items, x, y, width, height) {
+  const sized = items.filter((item) => item.size > 0);
+  const scale = (width * height) / sized.reduce((sum, item) => sum + item.size, 0);
+  const placed = [];
+  for (let at = 0; at < sized.length;) {
+    const side = Math.min(width, height);
+    if (side <= 0) break;
+    let end = at, sum = 0, worst = Infinity;
+    while (end < sized.length) {
+      const next = sum + sized[end].size * scale;
+      const ratio = Math.max((side * side * sized[at].size * scale) / (next * next), (next * next) / (side * side * sized[end].size * scale));
+      if (ratio > worst) break;
+      worst = ratio; sum = next; end++;
+    }
+    const thick = sum / side;
+    let along = 0;
+    for (const item of sized.slice(at, end)) {
+      const long = (item.size * scale) / thick;
+      placed.push(width >= height ? [item, x, y + along, thick, long] : [item, x + along, y, long, thick]);
+      along += long;
+    }
+    if (width >= height) { x += thick; width -= thick; } else { y += thick; height -= thick; }
+    at = end;
+  }
+  return placed;
+}
+
+// --- Drawing
+let open = ROOT, shown = new Map(), rows = new Map();
+const wanted = () => $('find').value.trim().toLowerCase();
+const matches = (node, query) => !node.rest && node.lower.includes(query);
+const within = (node, query) => { for (let n = node; n !== open && n; n = n.parent) if (matches(n, query)) return true; return false; };
+
+function draw() {
+  const map = $('map'), query = wanted();
+  map.replaceChildren();
+  shown = new Map();
+  const place = (folder, x, y, width, height) => {
+    for (const [node, left, top, w, h] of squares(folder.items, x, y, width, height)) {
+      if (w < 4 || h < 4) continue;
+      const tile = document.createElement('div'); // a button would put its text in the middle
+      tile.setAttribute('role', 'button');
+      const inside = node.items && w > 46 && h > 44;
+      tile.className = `tile ${inside ? 'open' : colorOf(node)}`;
+      if (query && !inside && !within(node, query)) tile.classList.add('far');
+      Object.assign(tile.style, { left: `${left}px`, top: `${top}px`, width: `${w - 2}px`, height: `${h - 2}px` });
+      if (w > 34 && h > 20) tile.textContent = nameOf(node);
+      else tile.style.padding = 0;
+      tile.setAttribute('aria-label', `${nameOf(node)}, ${sizeText(node.size)}`);
+      if (node.parent === open && !node.rest) tile.tabIndex = 0;
+      map.append(tile);
+      shown.set(tile, node);
+      if (inside) place(node, left + 3, top + 20, w - 6, h - 23);
+    }
+  };
+  place(open, 0, 0, map.clientWidth + 2, map.clientHeight + 2);
+}
+
+function fill() {
+  const trail = [];
+  for (let node = open; node; node = node.parent) trail.unshift(node);
+  $('trail').replaceChildren(...trail.flatMap((node, i) => {
+    const button = Object.assign(document.createElement('button'), { textContent: node.name, onclick: () => go(node) });
+    if (node === open) button.setAttribute('aria-current', 'true');
+    const gap = Object.assign(document.createElement('i'), { textContent: ` ${DATA.separator} ` });
+    return i ? [gap, button] : [button];
+  }));
+
+  const ages = $('color').value === 'age';
+  const key = ages ? AGES.map(([, text], i) => [`age${i}`, text]) : Object.entries(KINDS).map(([kind, [text]]) => [kind, text]);
+  $('key').replaceChildren(...key.map(([name, text]) => {
+    const item = document.createElement('li'), mark = document.createElement('i');
+    mark.className = name;
+    item.append(mark, `${text} ${sizeText(open.sums[name] ?? 0)}`);
+    return item;
+  }));
+
+  const query = wanted();
+  let items = open.items;
+  if (query) {
+    items = [];
+    const look = (folder) => folder.items.forEach((n) => matches(n, query) ? items.push(n) : n.items && look(n));
+    look(open);
+    items.sort((a, b) => b.size - a.size);
+    $('about').textContent = items.length ? `Found ${items.length.toLocaleString()}, ${sizeText(items.reduce((sum, n) => sum + n.size, 0))} together.`
+      : 'Nothing found. Very small items are not in this page.';
+  } else {
+    $('about').textContent = `${sizeText(open.size)} in ${open.files.toLocaleString()} ${open.files === 1 ? 'file' : 'files'}`;
+  }
+  rows = new Map();
+  const table = document.createElement('table');
+  const head = table.createTHead().insertRow();
+  for (const text of ['Name', 'Size', 'Share']) head.append(Object.assign(document.createElement('th'), { textContent: text }));
+  const body = table.createTBody();
+  for (const node of items.slice(0, 300)) {
+    const row = body.insertRow();
+    const name = row.insertCell();
+    if (node.rest) name.textContent = nameOf(node);
+    else {
+      const button = Object.assign(document.createElement('button'), { textContent: nameOf(node), onclick: () => choose(node) });
+      if (node.items) button.className = 'folder';
+      name.append(button);
+    }
+    row.insertCell().textContent = sizeText(node.size);
+    row.insertCell().textContent = share(node.size, open.size);
+    rows.set(row, node);
+  }
+  $('list').replaceChildren(table);
+  $('list').scrollTop = 0;
+}
+
+// --- Moving around. The open folder is in the address, so the back button works.
+const addressOf = (node) => node.parent ? `${addressOf(node.parent)}/${node.number}` : '#';
+function go(node) { if (node !== open) location.hash = addressOf(node).slice(1); }
+function follow() {
+  open = ROOT;
+  for (const number of location.hash.split('/').slice(1)) {
+    if (!open.items[number]?.items) break;
+    open = open.items[number];
+  }
+  hide();
+  fill();
+  draw();
+}
+async function choose(node) {
+  if (node.rest) return;
+  if (node.items) return go(node);
+  try {
+    await navigator.clipboard.writeText(pathOf(node));
+    $('about').textContent = `Copied the path of ${node.name}`;
+  } catch {
+    $('about').textContent = pathOf(node);
+  }
+}
+
+// --- Hovering shows the same item in the map, in the list and in a tip.
+function hide() {
+  $('tip').hidden = true;
+  document.querySelectorAll('.near').forEach((e) => e.classList.remove('near'));
+}
+function point(node, x, y) {
+  hide();
+  const tip = $('tip');
+  tip.replaceChildren(Object.assign(document.createElement('b'), { textContent: nameOf(node) }));
+  const facts = [`${sizeText(node.size)}, ${share(node.size, open.size)} of ${open.name}`];
+  if (node.items) facts.push(`${node.files.toLocaleString()} files. Press to open.`);
+  else if (!node.rest) facts.push(`Changed ${new Date(node.day * 864e5).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' })}. Press to copy the path.`);
+  if (node.parent !== open && !node.rest) facts.unshift(`in ${pathOf(node.parent)}`);
+  tip.append(...facts.flatMap((text) => [text, document.createElement('br')]));
+  tip.hidden = false;
+  const box = tip.getBoundingClientRect();
+  tip.style.left = `${Math.max(8, Math.min(x + 14, innerWidth - box.width - 8))}px`;
+  tip.style.top = `${y + 18 + box.height > innerHeight ? Math.max(8, y - box.height - 10) : y + 18}px`;
+  for (const [tile, n] of shown) if (n === node) tile.classList.add('near');
+  for (const [row, n] of rows) if (n === node) row.classList.add('near');
+}
+$('map').addEventListener('pointermove', (event) => {
+  const node = event.pointerType === 'mouse' && shown.get(event.target);
+  if (node) point(node, event.clientX, event.clientY); else hide();
+});
+$('map').addEventListener('focusin', (event) => {
+  if (!event.target.matches(':focus-visible')) return;
+  const box = event.target.getBoundingClientRect();
+  point(shown.get(event.target), box.left, box.top + Math.min(box.height, 40));
+});
+$('map').addEventListener('pointerleave', hide);
+$('map').addEventListener('focusout', hide);
+$('map').addEventListener('click', (event) => { const node = shown.get(event.target); if (node) choose(node); });
+$('map').addEventListener('keydown', (event) => {
+  const node = shown.get(event.target);
+  if (!node || (event.key !== 'Enter' && event.key !== ' ')) return;
+  event.preventDefault();
+  choose(node);
+});
+$('list').addEventListener('pointerover', (event) => {
+  hide();
+  const row = event.target.closest('tr'), node = rows.get(row);
+  if (!node) return;
+  row.classList.add('near');
+  for (const [tile, n] of shown) if (n === node) tile.classList.add('near');
+});
+$('list').addEventListener('pointerleave', hide);
+addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  if (wanted()) { $('find').value = ''; fill(); draw(); } else if (open.parent) go(open.parent);
+});
+$('find').addEventListener('input', () => { fill(); draw(); });
+$('color').addEventListener('change', () => { fill(); draw(); });
+addEventListener('hashchange', follow);
+new ResizeObserver(draw).observe($('map'));
+follow();
+</script>
+</html>
