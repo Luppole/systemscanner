@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import psutil
 from rich import box
@@ -15,6 +16,7 @@ from rich.table import Table
 from rich.tree import Tree
 
 from scanner import scan, size_text
+from treemap import page
 
 
 def find_partition(path):
@@ -62,7 +64,7 @@ def show_disk(console, path):
 def folder_tree(root, depth, top):
     def label(folder, total):
         part = folder.size / total if total else 0
-        return (f"{bar(part, 12, "cyan")} {size_text(folder.size):>9}  {part:>4.0%}  "
+        return (f"{bar(part, 12, 'cyan')} {size_text(folder.size):>9}  {part:>4.0%}  "
                 f"[cyan]{escape(folder.name)}[/]")
 
     tree = Tree(f"[bold]{escape(root.path)}[/]  {size_text(root.size)} in {root.files:,} files")
@@ -174,6 +176,7 @@ def main(argv=None):
     parser.add_argument("--older-than", type=positive, metavar="DAYS",
                         help="list files that have not changed for this many days")
     parser.add_argument("--json", action="store_true", help="print JSON for other programs")
+    parser.add_argument("--map", metavar="FILE", help="write a map to click through, as a web page")
     args = parser.parse_args(argv)
 
     console = Console(highlight=False)
@@ -188,10 +191,19 @@ def main(argv=None):
     except KeyboardInterrupt:
         errors.print("Stopped.")
         return 130
+    if args.map:
+        try:
+            Path(args.map).write_text(page(result), encoding="utf-8")
+        except OSError as error:
+            errors.print(f"[red]Could not write {escape(args.map)}: {error.strerror}.[/]")
+            return 1
     if args.json:
         print(json.dumps(as_json(result, args), indent=2))
     else:
         show(console, result, args)
+        if args.map:
+            console.print(f"The map is in {escape(os.path.abspath(args.map))}. "
+                          "Open it in a browser.", soft_wrap=True)
     return 0
 
 
